@@ -79,5 +79,18 @@ RawIpv6Socket::RawIpv6Socket(asio::any_io_executor ex)
 {
 }
 
+void
+Ipv6AncillaMeta::SetIpTtl(uint_fast8_t ttl)
+{
+  auto *ctrls_buf_data = std::data(ctrls_buf_);
+
+  auto *cmsg = reinterpret_cast<cmsghdr *>(ctrls_buf_data);
+  if (cmsg->cmsg_level == IPPROTO_IPV6 && cmsg->cmsg_type == IPV6_HOPLIMIT) {
+
+    int value = ttl;
+    std::memcpy(CMSG_DATA(cmsg), &value, sizeof(int));
+  }
+}
+
 } // namespace netio
 } // namespace celaratcp

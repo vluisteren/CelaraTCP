@@ -20,6 +20,8 @@ extern "C"
 #include <asio/strand.hpp>
 #include <asio/use_awaitable.hpp>
 
+#include <functional>
+
 #include "net_packet.hpp"
 
 namespace celaratcp {
@@ -82,6 +84,8 @@ public:
     ::memset(&msg_, 0, sizeof(msg_));
   }
 
+  void SetIpTtl(uint_fast8_t ttl);
+
   template <typename T>
   bool
   SetPayload(std::span<const T> payload, std::size_t payload_size)
@@ -102,9 +106,22 @@ public:
   };
 };
 
+class Ipv6AncillaTcpMeta : public Ipv6AncillaMeta, public celaratcp::TcpSeqMeta
+{
+public:
+  Ipv6AncillaTcpMeta(const asio::ip::address_v6 &dst,
+                     const asio::ip::address_v6 &src, uint_fast8_t ttl)
+      : Ipv6AncillaMeta(dst, src, static_cast<uint_fast8_t>(IPPROTO_TCP), ttl)
+  {
+  }
+};
+
 template <typename T>
-concept Ipv6MetaChunk = std::is_base_of_v<NetMemChunkMeta<Ipv6AncillaMeta>,
-                                          std::remove_reference_t<T> >;
+concept Ipv6MetaChunk
+    = NetPacketLike<std::remove_cvref_t<std::unwrap_reference_t<T> > >
+      && std::is_base_of_v<
+          Ipv6AncillaMeta,
+          packet_meta_t<std::remove_cvref_t<std::unwrap_reference_t<T> > > >;
 
 class RawIpv6Socket : private RawIpSocket<asio::ip::address_v6>
 {
@@ -126,9 +143,12 @@ private:
 
     template <typename WriteHandler, Ipv6MetaChunk BufT>
     void
-    operator()(WriteHandler &&handler, BufT &packet,
+    operator()(WriteHandler &&handler,
+               std::reference_wrapper<BufT> packet_like,
                asio::socket_base::message_flags flags) const
     {
+      auto &packet = packet_like.get();
+
       // Validate meta.
       auto *meta = packet.GetMeta();
       if (!meta) {
@@ -142,7 +162,8 @@ private:
 
       auto used = packet.GetUsedBytes();
       if (used) {
-        meta->SetPayload(packet.GetData(), used);
+        const auto &const_packet = packet;
+        meta->SetPayload(const_packet.GetData(), used);
       }
 
       // Operation state.
@@ -219,8 +240,7 @@ public:
   {
     using signature = void(std::error_code, std::size_t);
     return asio::async_initiate<CompletionToken, signature>(
-        initiate_async_send{ this }, std::forward<CompletionToken>(token),
-        std::ref(packet), kMandatoryFlags);
+        initiate_async_send{ this }, token, std::ref(packet), kMandatoryFlags);
   }
 };
 
