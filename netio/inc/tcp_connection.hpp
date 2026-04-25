@@ -282,7 +282,7 @@ protected:
     // Total Length
     auto total_length = kIpv4HdrSize + payload_size;
     *reinterpret_cast<uint16_t *>(data + 2)
-        = htons(static_cast<uint16_t>(total_length));
+        = ::htons(static_cast<uint16_t>(total_length));
     // TTL
     if (ttl == 0)
       data[8] = kBSDIpTTLValue;
@@ -301,7 +301,7 @@ protected:
       uint_fast16_t csum = (static_cast<uint16_t>(sum & UINT16_MAX)
                             + static_cast<uint16_t>(sum >> 16));
 
-      *reinterpret_cast<uint16_t *>(data + 10) = htons(~csum);
+      *reinterpret_cast<uint16_t *>(data + 10) = ::htons(~csum);
     }
 
     return kIpv4HdrSize;
@@ -360,7 +360,7 @@ protected:
 
     // Total Length
     *reinterpret_cast<uint16_t *>(data + 4)
-        = htons(kIpv6HdrSize + payload_size);
+        = ::htons(kIpv6HdrSize + payload_size);
 
     // Hop Limit
     if (ttl == 0)
@@ -387,39 +387,17 @@ protected:
   }
 
   // We don't handle the checksum here
-  template <NetPacketLike PacketT>
   bool
-  FillIpTcpHdr(TcpPacketType packet_type, PacketT &packet,
-               std::size_t payload_size, uint_fast32_t ttl)
+  FillTcpHdr(TcpPacketType packet_type, std::span<std::uint8_t> tcp,
+             uint32_t seq, uint32_t ack)
   {
-    std::size_t ip_hdr_size;
-    auto hdr = packet.GetData();
-
-    switch (packet_type) {
-    case TcpPacketType::ACK:
-      ip_hdr_size
-          = ConstructIpHdr(hdr, kTcpHdrMinimalSize + payload_size, ttl);
-      break;
-    default:
-      if (payload_size)
-        return false;
-      ip_hdr_size = ConstructIpHdr(hdr, kTcpHdrMinimalSize, ttl);
-      break;
-    }
-
-    auto tcp = hdr.subspan(ip_hdr_size);
     std::copy(tcp_hdr_tmpl_.cbegin(), tcp_hdr_tmpl_.cend(), tcp.begin());
     auto data = std::data(tcp);
 
-    using Meta = packet_meta_t<PacketT>;
-    if constexpr (std::is_base_of_v<celaratcp::TcpSeqMeta, Meta>) {
-      if (auto *m = packet.GetMeta()) {
-        // Sequence number
-        *reinterpret_cast<uint32_t *>(data + 4) = htonl(m->seq_num);
-        // Acknowledgment number
-        *reinterpret_cast<uint32_t *>(data + 8) = htonl(m->ack_num);
-      }
-    }
+    // Sequence number
+    *reinterpret_cast<uint32_t *>(data + 4) = ::htonl(seq);
+    // Acknowledgment number
+    *reinterpret_cast<uint32_t *>(data + 8) = ::htonl(ack);
 
     switch (packet_type) {
     case TcpPacketType::SYN:
@@ -444,6 +422,48 @@ protected:
       throw std::invalid_argument("Invalid TcpPacketType");
     }
 
+    return true;
+  }
+
+  // We don't handle the checksum here
+  template <NetPacketLike PacketT>
+  bool
+  FillIpTcpHdr(TcpPacketType packet_type, PacketT &packet,
+               std::size_t payload_size, uint_fast32_t ttl) noexcept
+  {
+    std::size_t ip_hdr_size;
+    auto hdr = packet.GetData();
+
+    switch (packet_type) {
+    case TcpPacketType::ACK:
+      ip_hdr_size
+          = ConstructIpHdr(hdr, kTcpHdrMinimalSize + payload_size, ttl);
+      break;
+    default:
+      if (payload_size)
+        return false;
+      ip_hdr_size = ConstructIpHdr(hdr, kTcpHdrMinimalSize, ttl);
+      break;
+    }
+
+    uint32_t seq = 0;
+    uint32_t ack = 0;
+
+    using Meta = packet_meta_t<PacketT>;
+    if constexpr (std::is_base_of_v<celaratcp::TcpSeqMeta, Meta>) {
+      if (auto *m = packet.GetMeta()) {
+        seq = m->seq_num;
+        ack = m->ack_num;
+      }
+    }
+
+    auto tcp = hdr.subspan(ip_hdr_size);
+    try {
+      return FillTcpHdr(packet_type, tcp, seq, ack);
+    }
+    catch (...) {
+      return false;
+    }
     return true;
   }
 
@@ -482,7 +502,7 @@ protected:
     tcp_sum = (tcp_sum & UINT16_MAX) + (tcp_sum >> 16);
 
     *reinterpret_cast<uint16_t *>(std::data(tcp) + 16)
-        = htons(static_cast<uint16_t>(~tcp_sum));
+        = ::htons(static_cast<uint16_t>(~tcp_sum));
   }
 
 public:
@@ -510,11 +530,11 @@ public:
 
     FillIpHdrTmpl(std::span<uint8_t>(ip_hdr_tmpl_), l_addr_nd, r_addr_nd);
 
-    uint16_t lport_nd = htons(local_port);
+    uint16_t lport_nd = ::htons(local_port);
     auto data = tcp_hdr_tmpl_.data();
     // Construct TCP header
     *reinterpret_cast<uint16_t *>(data) = lport_nd;
-    uint16_t rport_nd = htons(remote_port);
+    uint16_t rport_nd = ::htons(remote_port);
     *reinterpret_cast<uint16_t *>(data + 2) = rport_nd;
 
     // Data offset + Rsrvd
