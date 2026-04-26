@@ -30,10 +30,11 @@ RawIpv4Socket::RawIpv4Socket(asio::any_io_executor ex)
   socket_.set_option(ip_inc_hdr);
 }
 
+/* IPv6 specific implementation */
 Ipv6AncillaMeta::Ipv6AncillaMeta(const asio::ip::address_v6 &dst,
                                  const asio::ip::address_v6 &src,
                                  uint_fast8_t next_proto, uint_fast8_t ttl)
-    : dst_{}, iov_{}, msg_{}
+    : dst_{}, iov_{}, iov_len_(0), msg_{}
 {
   dst_.sin6_family = AF_INET6;
 
@@ -69,18 +70,47 @@ Ipv6AncillaMeta::Ipv6AncillaMeta(const asio::ip::address_v6 &dst,
 
   msg_.msg_name = &dst_;
   msg_.msg_namelen = sizeof(dst_);
-  msg_.msg_iov = &iov_;
+  msg_.msg_iov = iov_.data();
   msg_.msg_control = ctrls_buf_data;
   msg_.msg_controllen = std::size(ctrls_buf_);
 }
 
-RawIpv6Socket::RawIpv6Socket(asio::any_io_executor ex)
-    : RawIpSocket<asio::ip::address_v6>(std::move(ex))
+void
+Ipv6AncillaMeta::ResetPayloadInfo()
 {
+  for (auto &iov : iov_) {
+    iov.iov_base = nullptr;
+    iov.iov_len = 0;
+  }
+  iov_len_ = 0;
+  msg_.msg_iov = iov_.data();
+  msg_.msg_iovlen = 0;
 }
 
 void
-Ipv6AncillaMeta::SetIpTtl(uint_fast8_t ttl)
+Ipv6AncillaMeta::Reset()
+{
+  ResetPayloadInfo();
+  std::fill(std::begin(ctrls_buf_), std::end(ctrls_buf_),
+            static_cast<std::byte>(0));
+  ::memset(&dst_, 0, sizeof(dst_));
+  ::memset(&msg_, 0, sizeof(msg_));
+}
+
+struct msghdr *
+Ipv6AncillaMeta::GetMsg() noexcept
+{
+  return &msg_;
+}
+
+std::size_t
+Ipv6AncillaMeta::GetPayloadIovCount() const noexcept
+{
+  return iov_len_;
+}
+
+void
+Ipv6AncillaMeta::SetIpTtl(uint_fast8_t ttl) noexcept
 {
   auto *ctrls_buf_data = std::data(ctrls_buf_);
 
@@ -90,6 +120,12 @@ Ipv6AncillaMeta::SetIpTtl(uint_fast8_t ttl)
     int value = ttl;
     std::memcpy(CMSG_DATA(cmsg), &value, sizeof(int));
   }
+}
+
+/* IPV6 raw(7) socket implementation */
+RawIpv6Socket::RawIpv6Socket(asio::any_io_executor ex)
+    : RawIpSocket<asio::ip::address_v6>(std::move(ex))
+{
 }
 
 } // namespace netio

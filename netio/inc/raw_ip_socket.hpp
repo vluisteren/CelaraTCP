@@ -56,12 +56,14 @@ public:
 class Ipv6AncillaMeta
 {
 private:
+  static constexpr std::size_t kMaxPayloadIov = 32;
   static constexpr std::size_t kMaxCmsg
       = CMSG_SPACE(sizeof(int)) +        // IPV6_HOPLIMIT
         CMSG_SPACE(sizeof(in6_pktinfo)); // IPV6_PKTINFO
 
   struct sockaddr_in6 dst_;
-  struct iovec iov_;
+  std::array<struct iovec, kMaxPayloadIov> iov_;
+  std::size_t iov_len_;
 
   std::array<std::byte, kMaxCmsg> ctrls_buf_;
 
@@ -72,38 +74,76 @@ public:
                   const asio::ip::address_v6 &src, uint_fast8_t next_proto,
                   uint_fast8_t ttl);
 
-  void
-  Reset()
-  {
-    std::fill(std::begin(ctrls_buf_), std::end(ctrls_buf_),
-              static_cast<std::byte>(0));
-    iov_.iov_base = nullptr;
-    iov_.iov_len = 0;
+  void ResetPayloadInfo();
 
-    ::memset(&dst_, 0, sizeof(dst_));
-    ::memset(&msg_, 0, sizeof(msg_));
-  }
-
-  void SetIpTtl(uint_fast8_t ttl);
+  void Reset();
 
   template <typename T>
   bool
-  SetPayload(std::span<const T> payload, std::size_t payload_size)
+  SetPayload(std::span<T> payload, std::size_t payload_size)
   {
-    auto bytes = std::as_bytes(payload);
-    iov_.iov_base
-        = const_cast<void *>(static_cast<const void *>(std::data(bytes)));
-    iov_.iov_len = std::min(std::size(bytes), payload_size);
+    ResetPayloadInfo();
 
-    msg_.msg_iovlen = 1;
+    const auto bytes = std::span<const std::byte>(
+        reinterpret_cast<const std::byte *>(payload.data()),
+        payload.size_bytes());
+
+    iov_[0].iov_base
+        = const_cast<void *>(static_cast<const void *>(std::data(bytes)));
+    iov_[0].iov_len = std::min(std::size(bytes), payload_size);
+
+    iov_len_ = 1;
+    msg_.msg_iovlen = iov_len_;
     return true;
   }
 
-  struct msghdr *
-  GetMsg() noexcept
+  template <NetPacketWrapper AnyPacketContainer>
+  bool
+  AppendPayload(AnyPacketContainer &packets)
   {
-    return &msg_;
-  };
+    auto append_one = [this](auto &packet_ref) {
+      const auto used = static_cast<std::size_t>(packet_ref.GetUsedBytes());
+      if (!used) {
+        return true;
+      }
+      if (iov_len_ >= kMaxPayloadIov) {
+        return false;
+      }
+
+      const auto payload = packet_ref.GetData();
+      auto bytes = std::as_bytes(payload);
+
+      iov_[iov_len_].iov_base
+          = const_cast<void *>(static_cast<const void *>(std::data(bytes)));
+      iov_[iov_len_].iov_len = std::min(std::size(bytes), used);
+      ++iov_len_;
+      msg_.msg_iovlen = iov_len_;
+      return true;
+    };
+
+    if constexpr (NetPacketContainer<AnyPacketContainer>) {
+      for (auto &packet_ptr : packets) {
+        if (!packet_ptr) {
+          continue;
+        }
+        if (!append_one(*packet_ptr)) {
+          return false;
+        }
+      }
+      return iov_len_ > 0;
+    } else {
+      if (!packets) {
+        return false;
+      }
+      return append_one(*packets);
+    }
+  }
+
+  struct msghdr *GetMsg() noexcept;
+
+  std::size_t GetPayloadIovCount() const noexcept;
+
+  void SetIpTtl(uint_fast8_t ttl) noexcept;
 };
 
 class Ipv6AncillaTcpMeta : public Ipv6AncillaMeta, public celaratcp::TcpSeqMeta
@@ -161,7 +201,7 @@ private:
       }
 
       auto used = packet.GetUsedBytes();
-      if (used) {
+      if (meta->GetPayloadIovCount() == 0 && used) {
         const auto &const_packet = packet;
         meta->SetPayload(const_packet.GetData(), used);
       }
