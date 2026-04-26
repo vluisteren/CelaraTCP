@@ -39,7 +39,7 @@ public:
   template <NetPacketWrapper PacketContainer>
   asio::awaitable<TcpStackState>
   HandleTcpLogic(const AddrType &src_addr, uint_fast16_t src_port,
-                 uint8_t tcp_flags, uint32_t seq_num, uint32_t ack_seq,
+                 uint8_t tcp_flags, uint32_t peer_seq, uint32_t peer_ack,
                  PacketContainer &&packets, std::size_t payload_size)
   {
     auto get_packet_ref = []<typename P>(P &&packet_like) -> NetPacket & {
@@ -55,20 +55,25 @@ public:
       auto conn = this->GetConnection(src_addr, src_port);
       if (conn) {
         if (conn->state_ == netio::TcpConnectionState::SYN_SENT) {
-          // TODO: validate ack num accuracy
+          // validate ack num accuracy
+          if (conn->GetRemoteInitialSequenceNumber() != 0) {
+            if (peer_seq != conn->GetRemoteInitialSequenceNumber())
+              co_return netio::TcpStackState::ERR_NO_SUCH_SERVICE;
+          } else {
+            conn->SetRemoteInitialSequenceNumber(peer_seq);
+          }
           auto seq = conn->GetInitialSequenceNumber();
-          if (ack_seq <= seq) {
+          if (peer_ack != seq + 1) {
             co_return netio::TcpStackState::ERR_ARGUMENT;
           }
 
-          conn->SetRemoteInitialSequenceNumber(seq_num);
-
           try {
-            co_await conn->AsyncSendReply(netio::TcpPacketType::ACK,
-                                          ack_seq + 1, seq_num, 0);
+            co_await conn->AsyncSendReply(netio::TcpPacketType::ACK, seq + 1,
+                                          peer_seq + 1, 0);
             conn->state_ = netio::TcpConnectionState::ESTABLISHED;
             conn->FreshActivity();
-            conn->Established(ack_seq + 1, seq_num);
+
+            conn->Established(seq + 1, peer_seq + 1);
           }
           catch (...) {
             co_return netio::TcpStackState::DROP;
@@ -102,14 +107,20 @@ public:
           // wrong flag, should be SYN-ACK
           co_return netio::TcpStackState::ERR_ARGUMENT;
         } else if (conn->state_ == netio::TcpConnectionState::SYN_RECEIVED) {
+          // validate peer_seq and peer_ack
+          if (peer_seq != conn->GetRemoteInitialSequenceNumber() + 1) {
+            // peer_seq should be remote ISN + 1
+            co_return netio::TcpStackState::ERR_ARGUMENT;
+          }
+          if (peer_ack != conn->GetInitialSequenceNumber() + 1) {
+            // peer_ack should be local ISN + 1
+            co_return netio::TcpStackState::ERR_NO_SUCH_SERVICE;
+          }
+
           conn->state_ = netio::TcpConnectionState::ESTABLISHED;
           conn->FreshActivity();
 
-          // TODO: validate seq_num and ack_num
-          // seq_num should be remote ISN + 1
-          // ack_num should be local ISN + 1
-
-          conn->Established(ack_seq, seq_num);
+          conn->Established(peer_ack, peer_seq);
           // jump out state check
         } else if (conn->state_ == netio::TcpConnectionState::ESTABLISHED) {
           // jump out state check
@@ -153,7 +164,7 @@ public:
 
           if constexpr (NetPacketContainer<PacketContainer>) {
             auto pit = std::begin(packets);
-            conn->SetPacketSeqAck(get_packet_ref(*pit), seq_num, ack_seq);
+            conn->SetPacketSeqAck(get_packet_ref(*pit), peer_seq, peer_ack);
 
             if constexpr (kAcceptedPackets) {
               for (; pit != std::end(packets); std::advance(pit, 1)) {
@@ -172,7 +183,7 @@ public:
             }
           } else {
             auto &packet = get_packet_ref(packets);
-            conn->SetPacketSeqAck(packet, seq_num, ack_seq);
+            conn->SetPacketSeqAck(packet, peer_seq, peer_ack);
             if constexpr (kAcceptedPackets) {
               payload_packets.push_back(packet);
             } else {
@@ -198,16 +209,23 @@ public:
       }
 
       conn->state_ = netio::TcpConnectionState::SYN_RECEIVED;
-
-      conn->SetRemoteInitialSequenceNumber(seq_num);
-
-      auto ack_num = seq_num + 1;
+      if (conn->GetRemoteInitialSequenceNumber() != 0) {
+        if (peer_seq != conn->GetRemoteInitialSequenceNumber())
+          co_return netio::TcpStackState::ERR_NO_SUCH_SERVICE;
+      } else {
+        conn->SetRemoteInitialSequenceNumber(peer_seq);
+      }
+      auto ack_num = peer_seq + 1;
 
       auto &local_addr = this->GetLocalAddr();
       auto local_port = this->GetPort();
-      // Generate ISN
-      auto seq_num = netio::GenerateInitialSequenceNumber(
-          local_addr, local_port, src_addr, src_port);
+
+      auto seq_num = conn->GetInitialSequenceNumber();
+      if (seq_num == 0) {
+        // Generate ISN
+        seq_num = netio::GenerateInitialSequenceNumber(local_addr, local_port,
+                                                       src_addr, src_port);
+      }
 
       try {
         co_await conn->AsyncSendReply(netio::TcpPacketType::SYN_ACK, seq_num,
