@@ -9,6 +9,9 @@
 #include <iterator>
 #include <type_traits>
 
+namespace celaratcp {
+namespace netio {
+
 template <typename Container>
 inline const uint8_t *
 as_bytes_ptr(const Container &c)
@@ -60,3 +63,6 @@ InternetChecksum(const Container &buffer, uint_fast32_t sum = 0)
 
   return static_cast<uint16_t>(~sum);
 }
+
+} // namespace netio
+} // namespace celaratcp
