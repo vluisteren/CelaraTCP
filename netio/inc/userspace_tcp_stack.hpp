@@ -90,10 +90,44 @@ public:
       // FIN-ACK
       auto conn = this->GetConnection(src_addr, src_port);
       if (conn) {
+        if (conn->IsFinPacketIgnored()) {
+          co_return netio::TcpStackState::DROP;
+        }
+
         if (conn->state_ == netio::TcpConnectionState::ESTABLISHED) {
+          // passive close
           conn->state_ = netio::TcpConnectionState::CLOSE_WAIT;
-          // TODO
+
+          // Info the upper layer about the FIN packet, so it can trigger
+          // proper close procedure
+          conn->SetPeerExpectFinAck(peer_seq + 1);
+          /**
+           * In the passive close case, the Rx channel should trigger the Tx
+           * channel to send the ACK for the FIN packet, and then arrange the
+           * Tx channel to send FIN-ACK as the last packet to be sent in this
+           * connection.
+           */
+          co_await conn->submitRxChann({});
+
           co_return netio::TcpStackState::SUCCESS;
+        } else if (conn->state_ == netio::TcpConnectionState::FIN_WAIT_1) {
+          // active close
+          conn->SetPeerExpectFinAck(peer_seq + 1);
+          if (peer_ack == conn->GetExpectedFinAck()) {
+            conn->state_ = netio::TcpConnectionState::FIN_WAIT_2;
+
+            co_await conn->submitRxChann({});
+            co_return netio::TcpStackState::SUCCESS;
+          } else if (peer_ack < conn->GetExpectedFinAck()) {
+            /**
+             * This case should not happen, this TCP stack should always send
+             * an ACK packet for the FIN packet before sending FIN-ACK.
+             */
+            conn->state_ = netio::TcpConnectionState::CLOSING;
+
+            co_await conn->submitRxChann({});
+            co_return netio::TcpStackState::SUCCESS;
+          }
         } else {
           co_return netio::TcpStackState::ERR_ARGUMENT;
         }
@@ -124,6 +158,12 @@ public:
           // jump out state check
         } else if (conn->state_ == netio::TcpConnectionState::ESTABLISHED) {
           // jump out state check
+        } else if (conn->state_ == netio::TcpConnectionState::FIN_WAIT_1) {
+          if (peer_ack == conn->GetExpectedFinAck()) {
+            conn->state_ = netio::TcpConnectionState::FIN_WAIT_2;
+          } else if (peer_ack < conn->GetExpectedFinAck()) {
+            // jump out state check
+          }
         } else {
           co_return netio::TcpStackState::ERR_ARGUMENT;
         }
@@ -191,7 +231,7 @@ public:
             }
           }
 
-          conn->submitRxChann(std::move(payload_packets));
+          co_await conn->submitRxChann(std::move(payload_packets));
         } else {
           // We can't update packet record here, it may not exist
         }

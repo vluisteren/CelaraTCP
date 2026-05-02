@@ -192,6 +192,12 @@ protected:
   // The remote initial sequence number
   uint_fast32_t remote_initial_sequenceN_;
 
+  std::atomic<bool> accept_fin_;
+  // The expected ACK number for the FIN we sent
+  std::atomic<uint_fast32_t> expect_fin_ack_;
+  // The next ACK number peer expects from us for FIN acknowledgment
+  std::atomic<uint_fast32_t> peer_expect_fin_ack_;
+
   /* The handshake reply timeout control */
   std::atomic<bool> handshake_cancelled_{ false };
   asio::cancellation_signal handshake_cancel_sig_;
@@ -523,9 +529,13 @@ public:
                 asio::any_io_executor ex)
       : state_(TcpConnectionState::LISTEN), remote_addr_(remote_addr),
         remote_port_(remote_port), strand_(ex), rx_chan_(ex, 32),
+
         ip_hdr_tmpl_{}, tcp_hdr_tmpl_{}, partial_sum_for_checksum_(0),
-        partial_ipv4_sum_for_checksum_(0), initial_sequenceN_(0),
-        remote_initial_sequenceN_(0)
+        partial_ipv4_sum_for_checksum_(0),
+
+        initial_sequenceN_(0), remote_initial_sequenceN_(0),
+
+        accept_fin_(false), expect_fin_ack_(0), peer_expect_fin_ack_(0)
   {
     typename AddrType::bytes_type l_addr_nd{ local_addr.to_bytes() };
     typename AddrType::bytes_type r_addr_nd{ remote_addr.to_bytes() };
@@ -790,11 +800,49 @@ public:
     handshake_cancelled_.store(false, std::memory_order_release);
   }
 
+  bool
+  IsFinPacketIgnored() const noexcept
+  {
+    return !accept_fin_.load(std::memory_order_acquire);
+  }
+
+  // For the server side
   void
+  AcceptFinPacket() noexcept
+  {
+    accept_fin_.store(true, std::memory_order_release);
+  }
+
+  void
+  SetExpectedFinAck(uint_fast32_t num) noexcept
+  {
+    accept_fin_.store(true, std::memory_order_release);
+    expect_fin_ack_.store(num, std::memory_order_release);
+  }
+
+  void
+  SetPeerExpectFinAck(uint_fast32_t num) noexcept
+  {
+    peer_expect_fin_ack_.store(num, std::memory_order_release);
+  }
+
+  auto
+  GetExpectedFinAck() const noexcept
+  {
+    return expect_fin_ack_.load(std::memory_order_acquire);
+  }
+
+  auto
+  GetPeerExpectFinAck() const noexcept
+  {
+    return peer_expect_fin_ack_.load(std::memory_order_acquire);
+  }
+
+  asio::awaitable<void>
   submitRxChann(PacketContainer &&packets)
   {
-    rx_chan_.async_send(asio::error_code{}, std::move(packets),
-                        [](asio::error_code) {});
+    co_await rx_chan_.async_send(asio::error_code{}, std::move(packets),
+                                 asio::use_awaitable);
   }
 
   asio::awaitable<PacketContainer>
