@@ -67,11 +67,11 @@ public:
             co_return netio::TcpStackState::ERR_ARGUMENT;
           }
 
+          conn->HandshakeReceived();
           try {
             co_await conn->AsyncSendReply(netio::TcpPacketType::ACK, seq + 1,
                                           peer_seq + 1, 0);
             conn->state_ = netio::TcpConnectionState::ESTABLISHED;
-            conn->FreshActivity();
 
             conn->Established(seq + 1, peer_seq + 1);
           }
@@ -116,9 +116,9 @@ public:
             // peer_ack should be local ISN + 1
             co_return netio::TcpStackState::ERR_NO_SUCH_SERVICE;
           }
+          conn->HandshakeReceived();
 
           conn->state_ = netio::TcpConnectionState::ESTABLISHED;
-          conn->FreshActivity();
 
           conn->Established(peer_ack, peer_seq);
           // jump out state check
@@ -227,10 +227,15 @@ public:
                                                        src_addr, src_port);
       }
 
+      /**
+       * Here is the first reply to the SYN, so we don't need call
+       * HandshakeReceived() before it. If we call HandshakeReceived() before
+       * sending SYN-ACK, the handshake timer will be cancelled immediately,
+       * which is not what we want.
+       */
       try {
         co_await conn->AsyncSendReply(netio::TcpPacketType::SYN_ACK, seq_num,
                                       ack_num, 0);
-        conn->FreshActivity();
       }
       catch (...) {
         co_return netio::TcpStackState::DROP;

@@ -192,7 +192,9 @@ protected:
   // The remote initial sequence number
   uint_fast32_t remote_initial_sequenceN_;
 
-  std::chrono::time_point<std::chrono::steady_clock> last_activity_;
+  /* The handshake reply timeout control */
+  std::atomic<bool> handshake_cancelled_{ false };
+  asio::cancellation_signal handshake_cancel_sig_;
 
   static uint_fast32_t
   SrcDstAddrInternetSum(AddrType::bytes_type &l_addr_nd,
@@ -776,9 +778,16 @@ public:
   }
 
   void
-  FreshActivity()
+  HandshakeReceived() noexcept
   {
-    last_activity_ = std::chrono::steady_clock::now();
+    handshake_cancelled_.store(true, std::memory_order_release);
+    handshake_cancel_sig_.emit(asio::cancellation_type::all);
+  }
+
+  void
+  ClearHandshakeCancellation() noexcept
+  {
+    handshake_cancelled_.store(false, std::memory_order_release);
   }
 
   void
