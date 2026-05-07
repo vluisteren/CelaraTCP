@@ -223,10 +223,9 @@ protected:
   }
 
   // IPv4 specialization
-  template <
-      typename T = AddrType,
-      typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v4>, int>
-      = 0>
+  template <typename T = AddrType,
+            typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v4>,
+                                      int> = 0>
   static uint_fast32_t
   TcpPseudoPartialSum(uint_fast32_t addr_sum)
   {
@@ -236,10 +235,9 @@ protected:
     return sum;
   }
 
-  template <
-      typename T = AddrType,
-      typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v4>, int>
-      = 0>
+  template <typename T = AddrType,
+            typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v4>,
+                                      int> = 0>
   void
   FillIpHdrTmpl(std::span<uint8_t> buf, AddrType::bytes_type &local_addr_ND,
                 AddrType::bytes_type &remote_addr_ND) noexcept
@@ -273,10 +271,9 @@ protected:
    * header.
    * @param ttl The Time To Live (TTL) value for the packet.
    */
-  template <
-      typename T = AddrType,
-      typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v4>, int>
-      = 0>
+  template <typename T = AddrType,
+            typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v4>,
+                                      int> = 0>
   std::size_t
   ConstructIpHdr(std::span<uint8_t> hdr, const std::size_t payload_size,
                  uint8_t ttl) noexcept
@@ -316,10 +313,9 @@ protected:
   }
 
   // IPv6 specialization
-  template <
-      typename T = AddrType,
-      typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v6>, int>
-      = 0>
+  template <typename T = AddrType,
+            typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v6>,
+                                      int> = 0>
   void
   FillIpHdrTmpl(std::span<uint8_t> buf, AddrType::bytes_type &local_addr_ND,
                 AddrType::bytes_type &remote_addr_ND) noexcept
@@ -352,10 +348,9 @@ protected:
    * header.
    * @param ttl The Time To Live (TTL) value for the packet.
    */
-  template <
-      typename T = AddrType,
-      typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v6>, int>
-      = 0>
+  template <typename T = AddrType,
+            typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v6>,
+                                      int> = 0>
   std::size_t
   ConstructIpHdr(std::span<uint8_t> hdr, const std::size_t payload_size,
                  uint8_t ttl) noexcept
@@ -379,10 +374,9 @@ protected:
     return kIpv6HdrSize;
   }
 
-  template <
-      typename T = AddrType,
-      typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v6>, int>
-      = 0>
+  template <typename T = AddrType,
+            typename std::enable_if_t<std::is_same_v<T, asio::ip::address_v6>,
+                                      int> = 0>
   static uint_fast32_t
   TcpPseudoPartialSum(uint_fast32_t addr_sum)
   {
@@ -735,10 +729,10 @@ public:
       = 0;
 
   /* The below two methods are used for handshake only */
-  virtual asio::awaitable<void>
-  AsyncSendReply(TcpPacketType, uint_fast32_t seq, uint_fast32_t ack,
-                 uint_fast32_t ttl)
-      = 0;
+  virtual asio::awaitable<void> AsyncSendReply(TcpPacketType,
+                                               uint_fast32_t seq,
+                                               uint_fast32_t ack,
+                                               uint_fast32_t ttl) = 0;
 
   virtual std::size_t
   SendReply(TcpPacketType packet_type, uint_fast32_t seq, uint_fast32_t ack,
@@ -838,19 +832,28 @@ public:
     return peer_expect_fin_ack_.load(std::memory_order_acquire);
   }
 
-  asio::awaitable<void>
-  submitRxChann(PacketContainer &&packets)
+  template <typename CompletionToken = asio::use_awaitable_t<> >
+  auto
+  submitRxChann(PacketContainer &&packets,
+                CompletionToken token = asio::use_awaitable)
   {
-    co_await rx_chan_.async_send(asio::error_code{}, std::move(packets),
-                                 asio::use_awaitable);
+    return rx_chan_.async_send(asio::error_code{}, std::move(packets),
+                               std::move(token));
   }
 
-  asio::awaitable<PacketContainer>
-  fetchPackets()
+  template <typename CompletionToken = asio::use_awaitable_t<> >
+  auto
+  submitRxError(asio::error_code ec,
+                CompletionToken token = asio::use_awaitable)
   {
-    PacketContainer packets
-        = co_await rx_chan_.async_receive(asio::use_awaitable);
-    co_return packets;
+    return rx_chan_.async_send(ec, PacketContainer{}, std::move(token));
+  }
+
+  template <typename CompletionToken = asio::use_awaitable_t<> >
+  auto
+  fetchPackets(CompletionToken token = asio::use_awaitable)
+  {
+    return rx_chan_.async_receive(std::move(token));
   }
 };
 
