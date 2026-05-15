@@ -143,6 +143,8 @@ protected:
 
   ChannelType rx_chan_;
 
+  constexpr static std::size_t kRxChanQueueSize = 32;
+
   // We can use std::byteswap() from c++23
   constexpr static uint16_t kTcpWindowNetworkOrder = [] {
     constexpr uint16_t kTcpWindowSize = 4000;
@@ -520,9 +522,10 @@ public:
 
   TcpConnection(const AddrType &local_addr, uint_fast16_t local_port,
                 const AddrType &remote_addr, uint_fast16_t remote_port,
-                asio::any_io_executor ex)
+                asio::any_io_executor ex, std::size_t rx_chan_queue_size)
       : state_(TcpConnectionState::LISTEN), remote_addr_(remote_addr),
-        remote_port_(remote_port), strand_(ex), rx_chan_(ex, 32),
+        remote_port_(remote_port), strand_(ex),
+        rx_chan_(ex, rx_chan_queue_size),
 
         ip_hdr_tmpl_{}, tcp_hdr_tmpl_{}, partial_sum_for_checksum_(0),
         partial_ipv4_sum_for_checksum_(0),
@@ -560,6 +563,14 @@ public:
       /* TCP header part */
       partial_sum_for_checksum_ += TcpSegPartialSum(local_port, remote_port);
     }
+  }
+
+  TcpConnection(const AddrType &local_addr, uint_fast16_t local_port,
+                const AddrType &remote_addr, uint_fast16_t remote_port,
+                asio::any_io_executor ex)
+      : TcpConnection(local_addr, local_port, remote_addr, remote_port, ex,
+                      kRxChanQueueSize)
+  {
   }
 
   virtual ~TcpConnection() = default;
