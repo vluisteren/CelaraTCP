@@ -23,24 +23,12 @@ namespace netdev {
 class TunGnuLinuxImpl : public VirtualNetDevBase<TunGnuLinuxImpl>,
                         public IFilterProvider
 {
-private:
-  class TunGnuLinuxDetailImpl;
-  std::experimental::propagate_const<std::unique_ptr<TunGnuLinuxDetailImpl> >
-      pImpl_;
-
-  asio::posix::stream_descriptor stream_;
-  asio::strand<asio::any_io_executor> strand_write_;
-
-  bool is_master_node_;
-  bool is_client_;
-
-private:
-  TunGnuLinuxImpl(asio::any_io_executor &ex, const std::string_view intl_name);
-
 public:
   using executor_type = asio::posix::stream_descriptor::executor_type;
 
   ~TunGnuLinuxImpl() override;
+
+  TunGnuLinuxImpl(asio::any_io_executor &ex, const std::string_view intl_name);
 
   TunGnuLinuxImpl(asio::any_io_executor &ex, const std::string_view intl_name,
                   const asio::ip::address_v4 &addr);
@@ -80,6 +68,17 @@ public:
 
   std::list<FilterAttachPoint> GetSupportAttachPoint() const override;
   IPacketFilter *AttachFilter(FilterAttachPoint point) override;
+
+private:
+  class TunGnuLinuxDetailImpl;
+  std::experimental::propagate_const<std::unique_ptr<TunGnuLinuxDetailImpl> >
+      pImpl_;
+
+  asio::posix::stream_descriptor stream_;
+  asio::strand<asio::any_io_executor> strand_write_;
+
+  bool is_master_node_;
+  bool is_client_;
 };
 
 } // namespace netdev
