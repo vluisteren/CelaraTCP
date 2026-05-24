@@ -70,6 +70,7 @@ TcIngressRingbuf::TcIngressRingbuf(std::string_view ebpf_program_path,
 
 TcIngressRingbuf::~TcIngressRingbuf()
 {
+  std::scoped_lock lock(v4_maps_mutex_, v6_maps_mutex_);
 
   for (const auto &p : v4_tcp_maps_list_) {
     if (p.map_fd >= 0) {
@@ -113,9 +114,12 @@ std::any
 TcIngressRingbuf::AddWatchIpv4PortRingbuf(uint_fast16_t port,
                                           asio::any_io_executor ex)
 {
-  for (const auto &p : v4_tcp_maps_list_) {
-    if (p.port == port) {
-      return p.map_fd;
+  {
+    std::lock_guard<std::mutex> lock(v4_maps_mutex_);
+    for (const auto &p : v4_tcp_maps_list_) {
+      if (p.port == port) {
+        return p.r;
+      }
     }
   }
 
@@ -134,11 +138,20 @@ TcIngressRingbuf::AddWatchIpv4PortRingbuf(uint_fast16_t port,
   auto ret
       = bpf_map_update_elem(v4_tcp_map_mapfd_, &port_v, &mapfd, BPF_NOEXIST);
   if (ret != 0) {
+    close(mapfd);
     return nullptr;
   }
 
   auto r = std::make_shared<ebpf::EbpfTcpRingAllocator>(
       ex, mapfd, GetPageSize(), GetAlignRingBufSize());
+
+  std::lock_guard<std::mutex> lock(v4_maps_mutex_);
+  for (const auto &p : v4_tcp_maps_list_) {
+    if (p.port == port) {
+      close(mapfd);
+      return p.r;
+    }
+  }
 
   PortMapFdPair pair = {
     .port = port,
@@ -155,9 +168,12 @@ std::any
 TcIngressRingbuf::AddWatchIpv6PortRingbuf(uint_fast16_t port,
                                           asio::any_io_executor ex)
 {
-  for (const auto &p : v6_tcp_maps_list_) {
-    if (p.port == port) {
-      return p.map_fd;
+  {
+    std::lock_guard<std::mutex> lock(v6_maps_mutex_);
+    for (const auto &p : v6_tcp_maps_list_) {
+      if (p.port == port) {
+        return p.r;
+      }
     }
   }
 
@@ -176,11 +192,20 @@ TcIngressRingbuf::AddWatchIpv6PortRingbuf(uint_fast16_t port,
   auto ret
       = bpf_map_update_elem(v6_tcp_map_mapfd_, &port_v, &mapfd, BPF_NOEXIST);
   if (ret != 0) {
+    close(mapfd);
     return nullptr;
   }
 
   auto r = std::make_shared<ebpf::EbpfTcpRingAllocator>(
       ex, mapfd, GetPageSize(), GetAlignRingBufSize());
+
+  std::lock_guard<std::mutex> lock(v6_maps_mutex_);
+  for (const auto &p : v6_tcp_maps_list_) {
+    if (p.port == port) {
+      close(mapfd);
+      return p.r;
+    }
+  }
 
   PortMapFdPair pair = {
     .port = port,
@@ -196,12 +221,22 @@ TcIngressRingbuf::AddWatchIpv6PortRingbuf(uint_fast16_t port,
 bool
 TcIngressRingbuf::RemoveWatchIpv4Port(uint16_t port)
 {
+  std::lock_guard<std::mutex> lock(v4_maps_mutex_);
+
   uint16_t port_v = static_cast<uint16_t>(htons(port));
   auto ret = bpf_map_delete_elem_flags(v4_tcp_map_mapfd_, &port_v, BPF_EXIST);
-  if (ret) {
-    if (ret == -ENOENT)
-      return true;
+  if (ret && ret != -ENOENT) {
     return false;
+  }
+
+  auto it = std::find_if(
+      v4_tcp_maps_list_.begin(), v4_tcp_maps_list_.end(),
+      [port](const PortMapFdPair &p) { return p.port == port; });
+  if (it != v4_tcp_maps_list_.end()) {
+    if (it->map_fd >= 0) {
+      close(it->map_fd);
+    }
+    v4_tcp_maps_list_.erase(it);
   }
 
   return true;
@@ -210,12 +245,22 @@ TcIngressRingbuf::RemoveWatchIpv4Port(uint16_t port)
 bool
 TcIngressRingbuf::RemoveWatchIpv6Port(uint16_t port)
 {
+  std::lock_guard<std::mutex> lock(v6_maps_mutex_);
+
   uint16_t port_v = static_cast<uint16_t>(htons(port));
   auto ret = bpf_map_delete_elem_flags(v6_tcp_map_mapfd_, &port_v, BPF_EXIST);
-  if (ret) {
-    if (ret == -ENOENT)
-      return true;
+  if (ret && ret != -ENOENT) {
     return false;
+  }
+
+  auto it = std::find_if(
+      v6_tcp_maps_list_.begin(), v6_tcp_maps_list_.end(),
+      [port](const PortMapFdPair &p) { return p.port == port; });
+  if (it != v6_tcp_maps_list_.end()) {
+    if (it->map_fd >= 0) {
+      close(it->map_fd);
+    }
+    v6_tcp_maps_list_.erase(it);
   }
 
   return true;

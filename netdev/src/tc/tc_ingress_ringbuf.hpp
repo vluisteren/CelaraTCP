@@ -9,6 +9,7 @@
 #include <any>
 #include <cstdint>
 #include <list>
+#include <mutex>
 
 #include "bpf_tcp_ringbuf.hpp"
 #include "ebpf_tc_core.hpp"
@@ -33,6 +34,8 @@ private:
 
   std::list<PortMapFdPair> v4_tcp_maps_list_;
   std::list<PortMapFdPair> v6_tcp_maps_list_;
+  mutable std::mutex v4_maps_mutex_;
+  mutable std::mutex v6_maps_mutex_;
 
   static constexpr std::size_t kRingBufSize = (1 << 28);
 
